@@ -1,14 +1,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include <sqlite3.h>
-#include <lua5.4/lua.h>
-#include <lua5.4/lauxlib.h>
-#include <lua5.4/lualib.h>
+#include "lua.h"
+#include "lauxlib.h"
+#include "lualib.h"
 
 #define TB_IMPL
 #include "termbox2.h"
+#include "entropi.h"
 
 #define MAX_BROTT 9
 #define MAX_TEXT 128
@@ -25,12 +25,15 @@ typedef struct {
     int energi;
     int nerve;
     int cash;
+    int luck;
+    int omen;
 } Spelare;
 
 typedef struct {
     char id[32];
     char namn[64];
     int nerve_cost;
+    int risk;
     int cash_min;
     int cash_max;
 } BrottInfo;
@@ -79,6 +82,8 @@ static sqlite3 *init_db(Spelare *p) {
     p->energi = 100;
     p->nerve = 20;
     p->cash = 500;
+    p->luck = 0;
+    p->omen = 0;
 
     sqlite3_stmt *stmt = NULL;
     const char *select_sql = "SELECT namn, energi, nerve, cash FROM spelare WHERE id = 1;";
@@ -138,7 +143,8 @@ static int ladda_varlds_skript(lua_State *L, VarldsData *v) {
     const char *sokvagar[] = {
         "scripts/world.lua",
         "build/scripts/world.lua",
-        "../scripts/world.lua"
+        "../scripts/world.lua",
+        "../to_terms/scripts/world.lua"
     };
 
     int laddad = 0;
@@ -147,7 +153,7 @@ static int ladda_varlds_skript(lua_State *L, VarldsData *v) {
             laddad = 1;
             break;
         }
-        lua_pop(L, 1); /* ta bort felmeddelande och testa nästa sökväg */
+        lua_pop(L, 1);
     }
 
     if (!laddad) {
@@ -161,7 +167,6 @@ static int ladda_varlds_skript(lua_State *L, VarldsData *v) {
         return -1;
     }
 
-    /* Spara modultabellen som global "World" så funktioner kan anropas senare */
     lua_pushvalue(L, -1);
     lua_setglobal(L, "World");
 
@@ -169,7 +174,6 @@ static int ladda_varlds_skript(lua_State *L, VarldsData *v) {
     snprintf(v->plats, sizeof(v->plats), "Okänd plats");
     v->antal_brott = 0;
 
-    /* Läs meta */
     lua_getfield(L, -1, "meta");
     if (lua_istable(L, -1)) {
         lua_getfield(L, -1, "titel");
@@ -186,7 +190,6 @@ static int ladda_varlds_skript(lua_State *L, VarldsData *v) {
     }
     lua_pop(L, 1);
 
-    /* Läs brott-lista */
     lua_getfield(L, -1, "brott");
     if (lua_istable(L, -1)) {
         int len = (int)lua_rawlen(L, -1);
@@ -210,6 +213,10 @@ static int ladda_varlds_skript(lua_State *L, VarldsData *v) {
                 if (lua_isinteger(L, -1)) b->nerve_cost = (int)lua_tointeger(L, -1);
                 lua_pop(L, 1);
 
+                lua_getfield(L, -1, "risk");
+                if (lua_isinteger(L, -1)) b->risk = (int)lua_tointeger(L, -1);
+                lua_pop(L, 1);
+
                 lua_getfield(L, -1, "cash_min");
                 if (lua_isinteger(L, -1)) b->cash_min = (int)lua_tointeger(L, -1);
                 lua_pop(L, 1);
@@ -225,7 +232,7 @@ static int ladda_varlds_skript(lua_State *L, VarldsData *v) {
     }
     lua_pop(L, 1);
 
-    lua_pop(L, 1); /* ta bort World-tabellen från stacken */
+    lua_pop(L, 1);
     return 0;
 }
 
@@ -244,36 +251,42 @@ static void kor_lua_brott(lua_State *L, Spelare *p, VarldsData *v, int index_1ba
         return;
     }
 
+    entropi_seeda_lua(L);
+
     lua_pushinteger(L, index_1based);
     lua_pushinteger(L, p->nerve);
+    lua_pushinteger(L, p->luck);
+    lua_pushinteger(L, p->omen);
 
-    if (lua_pcall(L, 2, 4, 0) != LUA_OK) {
+    if (lua_pcall(L, 4, 5, 0) != LUA_OK) {
         const char *err = lua_tostring(L, -1);
         satt_status(v, err ? err : "Lua-fel vid brott.");
-        lua_pop(L, 2); /* felmeddelande + World */
+        lua_pop(L, 2);
         return;
     }
 
-    /* Returvärden från Lua: lyckades, nerve_kostnad, vinst, text */
-    int lyckades = lua_toboolean(L, -4);
-    int kostnad  = (int)lua_tointeger(L, -3);
-    int vinst    = (int)lua_tointeger(L, -2);
+    int lyckades     = lua_toboolean(L, -5);
+    int kostnad      = (int)lua_tointeger(L, -4);
+    int vinst        = (int)lua_tointeger(L, -3);
+    int omen_delta   = (int)lua_tointeger(L, -2);
     const char *text = lua_tostring(L, -1);
 
-    if (lyckades) {
-        p->nerve -= kostnad;
-        if (p->nerve < 0) p->nerve = 0;
-        p->cash += vinst;
+    p->nerve -= kostnad;
+    if (p->nerve < 0) p->nerve = 0;
+    p->omen += omen_delta;
 
-        char buf[MAX_TEXT];
+    char buf[MAX_TEXT];
+    if (lyckades) {
+        p->cash += vinst;
         snprintf(buf, sizeof(buf), "%s (+$%d, -%d nerve)",
                  text ? text : "Klart!", vinst, kostnad);
-        satt_status(v, buf);
     } else {
-        satt_status(v, text ? text : "Misslyckades.");
+        snprintf(buf, sizeof(buf), "%s (-%d nerve)",
+                 text ? text : "Misslyckades.", kostnad);
     }
+    satt_status(v, buf);
 
-    lua_pop(L, 5); /* 4 returvärden + World */
+    lua_pop(L, 6);
 }
 
 static void rita_horisontell_linje(int x, int y, int len, uintattr_t fg, uintattr_t bg, uint32_t ch) {
@@ -282,10 +295,7 @@ static void rita_horisontell_linje(int x, int y, int len, uintattr_t fg, uintatt
     }
 }
 
-
 int main(void) {
-    srand((unsigned int)time(NULL));
-
     Spelare spelare;
     sqlite3 *db = init_db(&spelare);
     if (!db) {
@@ -321,14 +331,12 @@ int main(void) {
         int w = tb_width();
         int h = tb_height();
 
-        /* Topplist */
         rita_horisontell_linje(0, 0, w, TB_WHITE, TB_BLUE, ' ');
         char top_buf[256];
         snprintf(top_buf, sizeof(top_buf), " %s | %s | Energi: %d | Nerve: %d | Cash: $%d ",
                  varld.titel, spelare.namn, spelare.energi, spelare.nerve, spelare.cash);
         tb_print(0, 0, TB_WHITE | TB_BOLD, TB_BLUE, top_buf);
 
-        /* Huvudvy */
         if (w > 4 && h > 5) {
             if (vy == VY_MENY) {
                 char plats_rad[128];
@@ -350,10 +358,11 @@ int main(void) {
                 } else {
                     for (int i = 0; i < varld.antal_brott; i++) {
                         char rad[160];
-                        snprintf(rad, sizeof(rad), "[%d] %s (Nerve: %d | $%d-$%d)",
+                        snprintf(rad, sizeof(rad), "[%d] %s (Nerve: %d | Risk: %d%% | $%d-$%d)",
                                  i + 1,
                                  varld.brott[i].namn,
                                  varld.brott[i].nerve_cost,
+                                 varld.brott[i].risk,
                                  varld.brott[i].cash_min,
                                  varld.brott[i].cash_max);
                         if (3 + i < h - 3) {
@@ -366,7 +375,6 @@ int main(void) {
                 }
             }
 
-            /* Statusrad ovanför bottenlisten */
             if (h >= 4) {
                 char status_rad[MAX_TEXT + 16];
                 snprintf(status_rad, sizeof(status_rad), "Logg: %s", varld.status);
@@ -374,7 +382,6 @@ int main(void) {
             }
         }
 
-        /* Bottenlist */
         if (h >= 2) {
             rita_horisontell_linje(0, h - 1, w, TB_WHITE, TB_BLUE, ' ');
             tb_print(1, h - 1, TB_WHITE, TB_BLUE, " [q] Avsluta  |  Ändra fönsterstorlek stöds ");
