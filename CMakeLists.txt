@@ -8,7 +8,7 @@ target_include_directories(
   terminal_world PRIVATE ${CMAKE_SOURCE_DIR}/include
                          ${CMAKE_SOURCE_DIR}/third_party)
 
-set(LUA_DIR "${CMAKE_SOURCE_DIR}/third_party/lua/src")
+set(LUA_DIR "${CMAKE_SOURCE_DIR}/third_party/lua")
 file(GLOB LUA_SOURCES "${LUA_DIR}/*.c")
 list(REMOVE_ITEM LUA_SOURCES "${LUA_DIR}/onelua.c")
 
