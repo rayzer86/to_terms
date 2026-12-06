@@ -1,10 +1,12 @@
+#define USE_LUA_54
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sqlite3.h>
-#include "lua.h"
-#include "lauxlib.h"
-#include "lualib.h"
+//#include "lua_compat.h"
+#include <lua.h>
+#include <lauxlib.h>
+#include <lualib.h>
 
 #define TB_IMPL
 #include "termbox2.h"
