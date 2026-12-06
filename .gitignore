@@ -65,7 +65,9 @@ build/
 *.db-journal
 *.db-wal
 *.db-shm
-
+*llvm-22*
 # tmp-files
 *.swp
 *.bak
+compile_commands.json
+CMakeUserPresets.json
